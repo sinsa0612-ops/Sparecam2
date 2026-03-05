@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>SpareCam - 설정 없는 무료 CCTV</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- PeerJS 라이브러리 추가 (무료 P2P 서버 역할) -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        body { background-color: #111827; color: white; overscroll-behavior: none; }
+        .glass-panel { background: rgba(31, 41, 55, 0.8); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.1); }
+        .blink { animation: blinker 1.5s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+        video { object-fit: cover; }
+    </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col font-sans">
+
+    <!-- UI State 0: 모드 선택 화면 -->
+    <div id="ui-selection" class="flex flex-col h-full w-full max-w-md mx-auto p-6 justify-center space-y-8">
+        <div class="text-center mb-8">
+            <i class="fa-solid fa-shield-halved text-5xl text-blue-500 mb-4"></i>
+            <h1 class="text-4xl font-bold tracking-tight">SpareCam</h1>
+            <p class="text-gray-400 mt-2">무설정 PeerJS 통신망 기반 홈 카메라</p>
+        </div>
+
+        <div class="space-y-4">
+            <button onclick="startCameraMode()" class="w-full glass-panel hover:bg-gray-800 transition rounded-2xl p-6 flex items-center justify-between group">
+                <div class="text-left">
+                    <h2 class="text-xl font-bold text-blue-400 mb-1">카메라 기기 (공기계)</h2>
+                    <p class="text-sm text-gray-400">이 기기를 CCTV로 사용합니다.</p>
+                </div>
+                <i class="fa-solid fa-video text-3xl text-gray-500 group-hover:text-blue-400 transition"></i>
+            </button>
+
+            <button onclick="startViewerMode()" class="w-full glass-panel hover:bg-gray-800 transition rounded-2xl p-6 flex items-center justify-between group">
+                <div class="text-left">
+                    <h2 class="text-xl font-bold text-emerald-400 mb-1">뷰어 기기 (내 폰)</h2>
+                    <p class="text-sm text-gray-400">화면 시청, 녹화, 줌 제어 기능.</p>
+                </div>
+                <i class="fa-solid fa-mobile-screen text-3xl text-gray-500 group-hover:text-emerald-400 transition"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- UI State 1: 카메라 모드 -->
+    <div id="ui-camera" class="hidden relative h-full w-full bg-black">
+        <video id="localVideo" class="w-full h-full absolute inset-0 z-0" autoplay playsinline muted></video>
+        
+        <div class="absolute inset-0 z-10 flex flex-col justify-between p-6 bg-gradient-to-b from-black/60 via-transparent to-black/60 pointer-events-none">
+            <div class="flex justify-between items-start pt-4">
+                <div>
+                    <span class="bg-blue-600 text-white text-xs font-bold px-2 py-1 rounded uppercase tracking-wider">CCTV 모드</span>
+                    <p class="text-white/80 text-sm mt-2"><i class="fa-solid fa-signal mr-1"></i> 상태: <span id="cam-status" class="text-yellow-400">연결 준비 중...</span></p>
+                </div>
+                <div class="text-right">
+                    <p class="text-gray-300 text-xs mb-1">접속 코드 / 비밀번호</p>
+                    <div class="flex space-x-2">
+                        <div id="room-code-display" class="text-3xl font-mono font-bold tracking-widest text-white bg-black/50 px-3 py-2 rounded-lg pointer-events-auto select-all">
+                            ------
+                        </div>
+                        <div id="room-pin-display" class="text-3xl font-mono font-bold tracking-widest text-red-400 bg-black/50 px-3 py-2 rounded-lg pointer-events-auto select-all">
+                            ----
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="pb-6 pointer-events-auto text-center flex flex-col items-center">
+                <button onclick="goBack()" class="mb-4 text-white bg-red-600/80 hover:bg-red-600 rounded-full px-6 py-2 text-sm border border-red-500 backdrop-blur">
+                    종료 및 나가기
+                </button>
+                <p class="text-gray-300 text-sm mb-4"><i class="fa-solid fa-bolt mr-1 text-yellow-400"></i> 배터리 절약을 위해 화면을 끄세요.</p>
+                <button onclick="toggleDimScreen()" class="bg-gray-800/80 hover:bg-gray-700 text-white rounded-full px-6 py-3 font-medium border border-gray-600 backdrop-blur w-full max-w-xs">
+                    <i class="fa-solid fa-moon mr-2"></i> 절전 모드 (화면 끄기)
+                </button>
+            </div>
+        </div>
+        
+        <div id="screen-dimmer" class="hidden absolute inset-0 z-20 bg-black flex items-center justify-center pointer-events-auto" onclick="toggleDimScreen()">
+            <p class="text-gray-600 text-sm"><i class="fa-solid fa-hand-pointer mr-2"></i>터치하여 절전 모드 해제</p>
+        </div>
+    </div>
+
+    <!-- UI State 2: 뷰어 모드 (대기실) -->
+    <div id="ui-viewer-lobby" class="hidden flex-col h-full w-full max-w-md mx-auto p-6 justify-center relative">
+        <button onclick="goBack()" class="absolute top-6 left-6 text-gray-400 hover:text-white">
+            <i class="fa-solid fa-arrow-left text-xl"></i>
+        </button>
+
+        <div class="text-center mb-10">
+            <i class="fa-solid fa-satellite-dish text-5xl text-emerald-400 mb-4"></i>
+            <h2 class="text-3xl font-bold mb-2">카메라 연결</h2>
+            <p class="text-gray-400 text-sm">카메라 화면의 코드 6자리와 비밀번호를 입력하세요.</p>
+        </div>
+
+        <div class="glass-panel p-6 rounded-2xl">
+            <div class="flex space-x-4 mb-6">
+                <!-- 중복 방지를 위해 코드 길이를 6자리 영문+숫자로 변경 -->
+                <input type="text" id="join-room-code" placeholder="코드 6자리" maxlength="6" class="w-1/2 bg-gray-900 border border-gray-700 text-white text-center text-xl font-mono py-4 rounded-xl focus:outline-none focus:border-emerald-500 uppercase">
+                <input type="password" id="join-room-pin" placeholder="비밀번호" maxlength="4" class="w-1/2 bg-gray-900 border border-gray-700 text-white text-center text-xl font-mono py-4 rounded-xl focus:outline-none focus:border-red-500">
+            </div>
+            <button id="btn-join" onclick="joinCamera()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-4 rounded-xl transition text-lg">
+                라이브 연결하기
+            </button>
+            <p id="join-error" class="text-red-400 text-sm text-center mt-4 hidden"></p>
+        </div>
+    </div>
+
+    <!-- UI State 3: 뷰어 모드 (라이브 뷰) -->
+    <div id="ui-viewer-live" class="hidden relative h-full w-full bg-black">
+        <video id="remoteVideo" class="w-full h-full absolute inset-0 z-0" autoplay playsinline muted></video>
+        
+        <div class="absolute inset-0 z-10 flex flex-col justify-between p-6 bg-gradient-to-b from-black/60 via-transparent to-black/60 pointer-events-none">
+            <div class="flex justify-between items-start pt-4">
+                <div class="flex flex-col space-y-2">
+                    <div class="flex items-center space-x-3">
+                        <span id="live-badge" class="bg-gray-600 text-white text-xs font-bold px-2 py-1 rounded flex items-center transition-colors">
+                            <div class="w-2 h-2 rounded-full bg-white mr-1"></div> 연결 중...
+                        </span>
+                    </div>
+                    <button id="btn-unmute" onclick="toggleAudio()" class="hidden bg-gray-800/80 border border-gray-500 text-white text-xs px-3 py-2 rounded-full pointer-events-auto w-max">
+                        <i class="fa-solid fa-volume-xmark mr-1"></i> 소리 켜기
+                    </button>
+                </div>
+                <button onclick="disconnectViewer()" class="text-white bg-black/50 hover:bg-gray-800 rounded-full w-10 h-10 flex items-center justify-center pointer-events-auto border border-gray-600">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <!-- 원격 줌 제어 -->
+            <div id="zoom-controls" class="hidden absolute right-6 top-1/2 transform -translate-y-1/2 flex-col space-y-4 pointer-events-auto bg-black/50 p-2 rounded-full border border-gray-600 backdrop-blur">
+                <button onclick="sendZoom('in')" class="w-10 h-10 bg-white/10 hover:bg-white/30 rounded-full text-white flex items-center justify-center text-xl transition active:scale-95">
+                    <i class="fa-solid fa-magnifying-glass-plus"></i>
+                </button>
+                <div class="w-full h-px bg-gray-600"></div>
+                <button onclick="sendZoom('out')" class="w-10 h-10 bg-white/10 hover:bg-white/30 rounded-full text-white flex items-center justify-center text-xl transition active:scale-95">
+                    <i class="fa-solid fa-magnifying-glass-minus"></i>
+                </button>
+            </div>
+
+            <div class="pb-8 pointer-events-auto text-center flex flex-col items-center">
+                <div id="recording-indicator" class="hidden mb-4 items-center bg-black/50 px-3 py-1 rounded-full border border-red-500/50">
+                    <div class="w-2 h-2 rounded-full bg-red-500 blink mr-2"></div>
+                    <span id="recording-time" class="text-red-400 font-mono text-sm">00:00</span>
+                </div>
+
+                <button id="btn-record" onclick="toggleRecording()" disabled class="opacity-50 w-20 h-20 rounded-full bg-white/10 border-4 border-white flex items-center justify-center hover:bg-white/20 transition group">
+                    <div id="record-icon" class="w-6 h-6 rounded-full bg-red-500 group-hover:scale-110 transition-transform"></div>
+                </button>
+                <p id="record-text" class="text-white font-medium mt-3 text-shadow">연결 대기중</p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 토스트 알림 -->
+    <div id="toast" class="fixed top-5 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-lg z-50 transition-opacity duration-300 opacity-0 pointer-events-none hidden flex items-center">
+        <i id="toast-icon" class="fa-solid fa-info-circle mr-2"></i>
+        <span id="toast-msg">알림</span>
+    </div>
+
+    <script>
+        // 전역 상태 변수
+        let peer = null;
+        let dataConnection = null; // 제어용 데이터 채널
+        let localStream = null;
+        let remoteStream = null;
+        
+        let currentRoomPin = "";
+
+        // 녹화 관련 변수
+        let mediaRecorder;
+        let recordedChunks = [];
+        let isRecording = false;
+        let recordStartTime;
+        let recordInterval;
+
+        // ==========================================
+        // 1. 카메라 기기 로직 (공기계)
+        // ==========================================
+        async function startCameraMode() {
+            showUI('ui-camera');
+            
+            try {
+                // 고화질 + 후면 카메라 우선 요청
+                try {
+                    localStream = await navigator.mediaDevices.getUserMedia({
+                        video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: "environment" },
+                        audio: true
+                    });
+                } catch(e) {
+                    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+                }
+                
+                document.getElementById('localVideo').srcObject = localStream;
+                
+                // 고유 식별자(6자리 영문+숫자) 및 비밀번호 생성
+                const roomCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+                currentRoomPin = Math.floor(1000 + Math.random() * 9000).toString();
+                document.getElementById('room-code-display').innerText = roomCode;
+                document.getElementById('room-pin-display').innerText = currentRoomPin;
+
+                // PeerJS 초기화 (커스텀 ID 할당)
+                peer = new Peer(`sparecam-v1-${roomCode}`);
+
+                peer.on('open', (id) => {
+                    document.getElementById('cam-status').innerText = "연결 대기 중";
+                    showToast("무료 서버망에 등록되었습니다.", "success");
+                });
+
+                // 뷰어가 데이터 채널(제어용)로 연결을 시도할 때
+                peer.on('connection', (conn) => {
+                    conn.on('data', (data) => {
+                        // 1. 인증 처리
+                        if (data.type === 'auth') {
+                            if (data.pin === currentRoomPin) {
+                                dataConnection = conn;
+                                conn.send({ type: 'auth-success' });
+                                
+                                // 인증 성공 시 미디어 전화 걸기 (영상 전송)
+                                peer.call(conn.peer, localStream);
+                                
+                                document.getElementById('cam-status').innerText = "뷰어 연결됨 (스트리밍 중)";
+                                document.getElementById('cam-status').className = "text-emerald-400";
+                            } else {
+                                conn.send({ type: 'error', message: '비밀번호가 일치하지 않습니다.' });
+                                setTimeout(() => conn.close(), 1000);
+                            }
+                        } 
+                        // 2. 줌 제어 처리
+                        else if (data.type === 'zoom') {
+                            handleZoom(data.direction);
+                        }
+                    });
+
+                    conn.on('close', () => {
+                        document.getElementById('cam-status').innerText = "연결 대기 중";
+                        document.getElementById('cam-status').className = "text-yellow-400";
+                        dataConnection = null;
+                    });
+                });
+
+                peer.on('error', (err) => {
+                    console.error("Peer Error:", err);
+                    showToast("연결 서버 오류: " + err.type, "error");
+                });
+
+            } catch (error) {
+                console.error(error);
+                showToast("카메라/마이크 권한이 필요합니다.", "error");
+                goBack();
+            }
+        }
+
+        // 카메라 줌 처리 함수
+        async function handleZoom(direction) {
+            try {
+                if (!localStream) return;
+                const track = localStream.getVideoTracks()[0];
+                const capabilities = track.getCapabilities();
+                
+                if (!capabilities.zoom) {
+                    if (dataConnection) dataConnection.send({ type: 'error', message: '이 카메라는 원격 줌을 지원하지 않습니다.' });
+                    return;
+                }
+
+                const settings = track.getSettings();
+                let currentZoom = settings.zoom || capabilities.zoom.min;
+                let step = (capabilities.zoom.max - capabilities.zoom.min) / 10;
+                
+                let newZoom = currentZoom;
+                if (direction === 'in') newZoom = Math.min(capabilities.zoom.max, currentZoom + step);
+                if (direction === 'out') newZoom = Math.max(capabilities.zoom.min, currentZoom - step);
+                
+                await track.applyConstraints({ advanced: [{ zoom: newZoom }] });
+            } catch (e) {
+                console.error("Zoom failed:", e);
+            }
+        }
+
+        window.toggleDimScreen = () => document.getElementById('screen-dimmer').classList.toggle('hidden');
+
+        // ==========================================
+        // 2. 뷰어 기기 로직 (내 폰)
+        // ==========================================
+        function startViewerMode() {
+            showUI('ui-viewer-lobby');
+            document.getElementById('join-room-code').value = '';
+            document.getElementById('join-room-pin').value = '';
+            document.getElementById('join-error').classList.add('hidden');
+        }
+
+        function joinCamera() {
+            const code = document.getElementById('join-room-code').value.trim().toUpperCase();
+            const pin = document.getElementById('join-room-pin').value.trim();
+            const errEl = document.getElementById('join-error');
+            const btn = document.getElementById('btn-join');
+            
+            if (code.length !== 6 || pin.length !== 4) {
+                errEl.innerText = "접속 코드 6자리와 비밀번호 4자리를 정확히 입력해주세요.";
+                errEl.classList.remove('hidden');
+                return;
+            }
+
+            btn.innerText = "카메라 탐색 중...";
+            btn.disabled = true;
+
+            // 뷰어용 Peer 생성 (랜덤 ID)
+            peer = new Peer();
+
+            peer.on('open', (id) => {
+                // 1. 카메라 기기에 데이터 채널 연결 요청
+                dataConnection = peer.connect(`sparecam-v1-${code}`);
+                
+                dataConnection.on('open', () => {
+                    // 연결되면 즉시 비밀번호 전송
+                    dataConnection.send({ type: 'auth', pin: pin });
+                });
+
+                dataConnection.on('data', (data) => {
+                    // 인증 실패 시
+                    if (data.type === 'error') {
+                        errEl.innerText = data.message;
+                        errEl.classList.remove('hidden');
+                        btn.innerText = "라이브 연결하기";
+                        btn.disabled = false;
+                        peer.destroy();
+                    } 
+                    // 인증 성공 시 화면 전환
+                    else if (data.type === 'auth-success') {
+                        showUI('ui-viewer-live');
+                        document.getElementById('zoom-controls').classList.remove('hidden');
+                        document.getElementById('zoom-controls').classList.add('flex');
+                        
+                        const liveBadge = document.getElementById('live-badge');
+                        liveBadge.className = "bg-gray-600 text-white text-xs font-bold px-2 py-1 rounded flex items-center";
+                        liveBadge.innerHTML = `<div class="w-2 h-2 rounded-full bg-white mr-1"></div> 연결 중...`;
+                        document.getElementById('remoteVideo').muted = true;
+                        document.getElementById('btn-unmute').classList.add('hidden');
+                    }
+                });
+
+                dataConnection.on('close', () => {
+                    showToast("카메라와 연결이 끊어졌습니다.", "error");
+                    goBack();
+                });
+            });
+
+            // 2. 카메라가 걸어오는 미디어 스트림 수신
+            peer.on('call', (call) => {
+                // 뷰어는 전송할 영상이 없으므로 그냥 받기만 함
+                call.answer(); 
+                
+                call.on('stream', (stream) => {
+                    remoteStream = stream;
+                    const videoEl = document.getElementById('remoteVideo');
+                    videoEl.srcObject = stream;
+                    
+                    const liveBadge = document.getElementById('live-badge');
+                    liveBadge.className = "bg-red-600 text-white text-xs font-bold px-2 py-1 rounded blink flex items-center";
+                    liveBadge.innerHTML = `<div class="w-2 h-2 rounded-full bg-white mr-1"></div> LIVE`;
+                    
+                    const recBtn = document.getElementById('btn-record');
+                    recBtn.disabled = false;
+                    recBtn.classList.remove('opacity-50');
+                    document.getElementById('record-text').innerText = "녹화 시작";
+                    
+                    if(stream.getAudioTracks().length > 0) {
+                        document.getElementById('btn-unmute').classList.remove('hidden');
+                    }
+                });
+            });
+
+            peer.on('error', (err) => {
+                errEl.innerText = "카메라를 찾을 수 없거나 오프라인 상태입니다.";
+                errEl.classList.remove('hidden');
+                btn.innerText = "라이브 연결하기";
+                btn.disabled = false;
+            });
+        }
+
+        window.sendZoom = (direction) => {
+            if (dataConnection && dataConnection.open) {
+                dataConnection.send({ type: 'zoom', direction: direction });
+            } else {
+                showToast("카메라 제어 연결이 불안정합니다.", "error");
+            }
+        };
+
+        window.toggleAudio = () => {
+            const videoEl = document.getElementById('remoteVideo');
+            const btn = document.getElementById('btn-unmute');
+            
+            if (videoEl.muted) {
+                videoEl.muted = false;
+                btn.innerHTML = `<i class="fa-solid fa-volume-high mr-1"></i> 소리 끄기`;
+                btn.classList.replace('bg-gray-800/80', 'bg-blue-600/80');
+                btn.classList.replace('border-gray-500', 'border-blue-400');
+            } else {
+                videoEl.muted = true;
+                btn.innerHTML = `<i class="fa-solid fa-volume-xmark mr-1"></i> 소리 켜기`;
+                btn.classList.replace('bg-blue-600/80', 'bg-gray-800/80');
+                btn.classList.replace('border-blue-400', 'border-gray-500');
+            }
+        };
+
+        window.disconnectViewer = () => {
+            if (isRecording) toggleRecording();
+            cleanupWebRTC();
+            showUI('ui-selection');
+        };
+
+        // ==========================================
+        // 3. 고화질 녹화 로직
+        // ==========================================
+        window.toggleRecording = () => {
+            const btnIcon = document.getElementById('record-icon');
+            const btnText = document.getElementById('record-text');
+            const indicator = document.getElementById('recording-indicator');
+            const btn = document.getElementById('btn-record');
+
+            if (!isRecording) {
+                if (!remoteStream || remoteStream.getTracks().length === 0) return;
+
+                let options = { mimeType: 'video/webm;codecs=vp9,opus' };
+                if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+                    options = { mimeType: 'video/webm;codecs=vp8,opus' };
+                    if (!MediaRecorder.isTypeSupported(options.mimeType)) options = { mimeType: 'video/webm' };
+                }
+                
+                try { mediaRecorder = new MediaRecorder(remoteStream, options); } 
+                catch (e) { showToast("기기가 녹화를 지원하지 않습니다.", "error"); return; }
+
+                mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) recordedChunks.push(e.data); };
+                mediaRecorder.onstop = handleStop;
+                mediaRecorder.start(1000);
+                
+                isRecording = true;
+                btn.classList.add('border-red-500');
+                btnIcon.classList.remove('rounded-full');
+                btnIcon.classList.add('rounded-sm', 'w-8', 'h-8');
+                btnText.innerText = "녹화 중지";
+                indicator.classList.replace('hidden', 'flex');
+                
+                recordStartTime = Date.now();
+                updateRecordTime();
+                recordInterval = setInterval(updateRecordTime, 1000);
+                showToast("고화질 녹화를 시작합니다.", "info");
+
+            } else {
+                mediaRecorder.stop();
+                isRecording = false;
+                btn.classList.remove('border-red-500');
+                btnIcon.classList.add('rounded-full');
+                btnIcon.classList.remove('rounded-sm', 'w-8', 'h-8');
+                btnText.innerText = "녹화 시작";
+                indicator.classList.replace('flex', 'hidden');
+                clearInterval(recordInterval);
+                showToast("녹화본을 기기에 저장 중입니다...", "info");
+            }
+        };
+
+        function handleStop() {
+            const blob = new Blob(recordedChunks, { type: 'video/webm' });
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.style.display = 'none';
+            a.href = url;
+            const now = new Date();
+            const ts = `${now.getFullYear()}${(now.getMonth()+1).toString().padStart(2,'0')}${now.getDate().toString().padStart(2,'0')}_${now.getHours().toString().padStart(2,'0')}${now.getMinutes().toString().padStart(2,'0')}`;
+            a.download = `SpareCam_${ts}.webm`;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => { document.body.removeChild(a); window.URL.revokeObjectURL(url); }, 100);
+            recordedChunks = [];
+            showToast("갤러리/다운로드 폴더에 저장 완료!", "success");
+        }
+
+        function updateRecordTime() {
+            const diff = new Date(Date.now() - recordStartTime);
+            document.getElementById('recording-time').innerText = `${diff.getMinutes().toString().padStart(2, '0')}:${diff.getSeconds().toString().padStart(2, '0')}`;
+        }
+
+        // ==========================================
+        // 4. 유틸리티 (초기화 등)
+        // ==========================================
+        window.goBack = () => {
+            cleanupWebRTC();
+            showUI('ui-selection');
+            document.getElementById('join-error').classList.add('hidden');
+            document.getElementById('btn-join').innerText = "라이브 연결하기";
+            document.getElementById('btn-join').disabled = false;
+        };
+
+        function cleanupWebRTC() {
+            if (dataConnection) { dataConnection.close(); dataConnection = null; }
+            if (peer) { peer.destroy(); peer = null; }
+            if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+            document.getElementById('localVideo').srcObject = null;
+            document.getElementById('remoteVideo').srcObject = null;
+            document.getElementById('screen-dimmer').classList.add('hidden');
+            document.getElementById('zoom-controls').classList.add('hidden');
+            document.getElementById('zoom-controls').classList.remove('flex');
+        }
+
+        function showUI(id) {
+            ['ui-selection', 'ui-camera', 'ui-viewer-lobby', 'ui-viewer-live'].forEach(ui => {
+                document.getElementById(ui).classList.add('hidden');
+                document.getElementById(ui).classList.remove('flex');
+            });
+            const el = document.getElementById(id);
+            el.classList.remove('hidden');
+            if (id === 'ui-selection' || id === 'ui-viewer-lobby') el.classList.add('flex');
+        }
+
+        function showToast(message, type = "info") {
+            const toast = document.getElementById('toast');
+            const msg = document.getElementById('toast-msg');
+            const icon = document.getElementById('toast-icon');
+            msg.innerText = message;
+            
+            let color = type === "error" ? "red" : type === "success" ? "emerald" : "blue";
+            let iconClass = type === "error" ? "fa-triangle-exclamation" : type === "success" ? "fa-check-circle" : "fa-info-circle";
+            
+            icon.className = `fa-solid ${iconClass} text-${color}-400 mr-2`;
+            toast.className = `fixed top-5 left-1/2 transform -translate-x-1/2 bg-gray-800 border border-${color}-500 text-white px-6 py-3 rounded-full shadow-lg z-50 transition-opacity duration-300 flex items-center`;
+            
+            setTimeout(() => toast.classList.remove('opacity-0'), 10);
+            setTimeout(() => toast.classList.add('opacity-0'), 3000);
+        }
+    </script>
+</body>
+</html>
+
